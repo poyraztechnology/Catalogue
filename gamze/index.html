@@ -308,7 +308,7 @@ f.addEventListener('submit',function(ev){
   function good(){if(finished)return;finished=true;store(v('name'));unlock(v('name'));c.scrollIntoView({behavior:'smooth',block:'center'})}
   function bad(){if(finished||++fails<2)return;
     b.disabled=false;b.innerHTML=bl;
-    var m='Hello, I got your business card.\nName: '+v('name')+'\nCompany: '+v('company')+'\nPhone: '+v('phone')+'\nEmail: '+v('email');
+    var m='Hello Gamze, we met at the GITEX Global 2026 exhibition in Dubai and I got your business card.\nName: '+v('name')+'\nCompany: '+v('company')+'\nPhone: '+v('phone')+'\nEmail: '+v('email');
     var a=e.querySelector('a');a.href='https://wa.me/'+s.dataset.wa+'?text='+encodeURIComponent(m);
     a.onclick=function(){store(v('name'));setTimeout(function(){unlock(v('name'))},400)};
     e.hidden=false;
