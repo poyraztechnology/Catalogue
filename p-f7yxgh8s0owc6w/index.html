@@ -33,13 +33,17 @@
   .err { color: #9B3B2E; font-size: 14px; min-height: 20px; margin-top: 10px; }
   .vh { position: absolute; left: -9999px; width: 1px; height: 1px; opacity: 0; }
   .m { display: none; }
-  body[data-mode="pw"] .m.pw, body[data-mode="face"] .m.face, body[data-mode="enroll"] .m.enroll, body[data-mode="confirm"] .m.confirm { display: block; }
+  body[data-mode="pw"] .m.pw, body[data-mode="face"] .m.face, body[data-mode="enroll"] .m.enroll, body[data-mode="confirm"] .m.confirm, body[data-mode="auto"] .m.auto { display: block; }
 </style>
 </head>
-<body data-mode="pw">
+<body data-mode="auto">
 <form class="box" id="f" autocomplete="off">
   <img class="logo" src="poyraz-lock.png" alt="">
   <h1>Poyraz</h1>
+  <div class="m auto">
+    <p id="autoMsg">Opening…</p>
+    <button id="autoRetry" class="big" type="button" hidden><span>Try again</span></button>
+  </div>
   <div class="m pw">
     <p>Tap the box — <span class="bio">Face ID</span> fills the password</p>
     <input id="user" class="vh" type="text" name="username" autocomplete="username" value="Poyraz Register" tabindex="-1" aria-hidden="true">
@@ -65,8 +69,8 @@
   <div class="err" id="err"></div>
 </form>
 <script>
-var SALT = "wKaUT8V/iGUBOgm/r+jvQA==", IV = "BiK34nlbSBuIbRZ5", ITER = 600000;
-var CT = null, CTP = ["d-3addbfa708-1.txt", "d-3addbfa708-2.txt"];
+var SALT = "dBU+HCAuw+avmq1Rp15T7w==", IV = "2aLT46VSfhmU/nwe", ITER = 600000;
+var CT = null, CTP = ["d-ba299d6b90-1.txt", "d-ba299d6b90-2.txt"];
 var FKEY = "pz_faceid_v1", SKIP = "pz_faceid_skip";
 var UA = navigator.userAgent, BIO = /iPhone|iPad/.test(UA) || (navigator.maxTouchPoints > 1 && /Mac/.test(UA)) ? "Face ID" : /Mac/.test(UA) ? "Touch ID" : "Face ID";
 document.querySelectorAll(".bio").forEach(function (e) { e.textContent = BIO; });
@@ -87,7 +91,8 @@ async function loadCT() {
     return parts.join("");
   } catch (e) { throw new Error("offline"); }
 }
-async function decryptWith(pw) {
+var autoOk = false;
+async function decryptWith(pw, noSave) {
   var base = await crypto.subtle.importKey("raw", new TextEncoder().encode(pw), "PBKDF2", false, ["deriveKey"]);
   var key = await crypto.subtle.deriveKey({ name: "PBKDF2", salt: ub(SALT), iterations: ITER, hash: "SHA-256" }, base,
                                           { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
@@ -96,7 +101,9 @@ async function decryptWith(pw) {
   try { packed = await crypto.subtle.decrypt({ name: "AES-GCM", iv: ub(IV) }, key, ub(CT)); }
   catch (e) { throw new Error("badpw"); }
   var stream = new Blob([packed]).stream().pipeThrough(new DecompressionStream("gzip"));
-  return await new Response(stream).text();
+  var html = await new Response(stream).text();
+  if (!noSave) autoOk = await autoSave(pw);
+  return html;
 }
 function openApp(html) { CT = null; document.open(); document.write(html); document.close(); }
 
@@ -126,6 +133,25 @@ var busy = false;
 function idb() { return new Promise(function (res, rej) { var r = indexedDB.open("pz_lock", 1); r.onupgradeneeded = function () { r.result.createObjectStore("k"); }; r.onsuccess = function () { res(r.result); }; r.onerror = function () { rej(r.error); }; }); }
 async function idbPut(k, v) { var db = await idb(); return new Promise(function (res, rej) { var tx = db.transaction("k", "readwrite"); tx.objectStore("k").put(v, k); tx.oncomplete = function () { res(); }; tx.onerror = function () { rej(tx.error); }; }); }
 async function idbGet(k) { var db = await idb(); return new Promise(function (res, rej) { var q = db.transaction("k").objectStore("k").get(k); q.onsuccess = function () { res(q.result); }; q.onerror = function () { rej(q.error); }; }); }
+var AKEY = "auto";
+async function autoSave(pw) {
+  try {
+    var k = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+    var v = rnd(12), c = await crypto.subtle.encrypt({ name: "AES-GCM", iv: v }, k, new TextEncoder().encode(pw));
+    await idbPut(AKEY, { k: k, iv: bb(v), ct: bb(c) });
+    return true;
+  } catch (e) { return false; }
+}
+async function autoForget() { try { await idbPut(AKEY, null); } catch (e) {} }
+async function autoOpen() {
+  var a = null; try { a = await idbGet(AKEY); } catch (e) { a = null; }
+  if (!a || !a.k) return false;
+  var pw;
+  try { pw = new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: ub(a.iv) }, a.k, ub(a.ct))); }
+  catch (e) { await autoForget(); return false; }
+  try { openApp(await decryptWith(pw, true)); return true; }
+  catch (e) { if (e && e.message === "offline") throw e; await autoForget(); return false; }
+}
 async function verifyOnly(o) {
   getAbort = window.AbortController ? new AbortController() : null;
   await navigator.credentials.get({ signal: getAbort ? getAbort.signal : undefined, publicKey: {
@@ -218,7 +244,7 @@ async function unlockPw() {
   var pw = pwEl.value;
   try {
     var html = await decryptWith(pw);
-    if (canPasskey && !fid && ls(SKIP) !== "1") { pending = { pw: pw, html: html }; mode("enroll"); return; }
+    if (!autoOk && canPasskey && !fid && ls(SKIP) !== "1") { pending = { pw: pw, html: html }; mode("enroll"); return; }
     openApp(html);
   } catch (e) {
     errEl.textContent = (e && e.message === "offline") ? "No internet — connect and try again" : "Wrong password";
@@ -239,6 +265,7 @@ document.getElementById("toFace").addEventListener("click", function () {
   ls(SKIP, null); this.hidden = true; errEl.textContent = "Enter the password once, then turn on " + BIO; pwEl.focus();
 });
 
+function start() {
 if (fid && canPasskey) {
   document.getElementById("toFace").hidden = false;
   mode("face");
@@ -247,6 +274,20 @@ if (fid && canPasskey) {
   if (canPasskey && ls(SKIP) === "1") { var t = document.getElementById("toFace"); t.hidden = false; t.textContent = "Set up " + BIO + " unlock"; }
   mode("pw");
 }
+}
+document.getElementById("autoRetry").addEventListener("click", function () { location.reload(); });
+(async function () {
+  if (location.hash === "#lock") {   /* open the page with #lock to make this device ask again */
+    await autoForget(); try { history.replaceState(null, "", location.pathname); } catch (e) {}
+    start(); return;
+  }
+  try { if (await autoOpen()) return; }
+  catch (e) {
+    document.getElementById("autoMsg").textContent = "No internet — connect and try again";
+    document.getElementById("autoRetry").hidden = false; return;
+  }
+  start();
+})();
 </script>
 </body>
 </html>
